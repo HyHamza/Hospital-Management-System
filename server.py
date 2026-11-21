@@ -122,6 +122,22 @@ def _state_payload() -> Dict[str, Any]:
     }
 
 
+def _parse_int(value: Any) -> Optional[int]:
+    """Parse an integer while rejecting booleans (since bool is a subclass of int)."""
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    # On Windows, SO_REUSEADDR allows two processes to bind the same port at once,
+    # causing requests to hit a stale background server. Disable it on Windows.
+    allow_reuse_address = os.name != "nt"
+
+
 # ---------------------------------------------------------------- handler
 
 class HospitalRequestHandler(SimpleHTTPRequestHandler):
@@ -213,6 +229,11 @@ class HospitalRequestHandler(SimpleHTTPRequestHandler):
                     "on_duty": shifts[0] if shifts else None,
                 })
 
+            if path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+                return
+
             if path.startswith("/api/"):
                 # Unknown API route: answer JSON, never an HTML 404 page —
                 # the frontend's res.json() would throw on HTML and the
@@ -231,12 +252,17 @@ class HospitalRequestHandler(SimpleHTTPRequestHandler):
         with state_lock:
             # ---- Add Patient
             if path == "/api/patients":
-                try:
-                    pid = int(data.get("id"))
-                    age = int(data.get("age"))
-                except (TypeError, ValueError):
+                pid = _parse_int(data.get("id"))
+                age = _parse_int(data.get("age"))
+                if pid is None or age is None:
                     return self._send_json(
                         {"ok": False, "error": "ID and Age must be numbers."}, 400)
+                if pid <= 0:
+                    return self._send_json(
+                        {"ok": False, "error": "Patient ID must be a positive number."}, 400)
+                if not (0 <= age <= 150):
+                    return self._send_json(
+                        {"ok": False, "error": "Age must be between 0 and 150."}, 400)
                 name = str(data.get("name", "")).strip()
                 problem = str(data.get("problem", "")).strip()
                 if not name or not problem:
@@ -285,11 +311,13 @@ class HospitalRequestHandler(SimpleHTTPRequestHandler):
                 doc_id = str(data.get("id", "")).strip().upper()
                 name = str(data.get("name", "")).strip()
                 spec = str(data.get("spec", "")).strip()
-                try:
-                    fee = int(data.get("fee"))
-                except (TypeError, ValueError):
+                fee = _parse_int(data.get("fee"))
+                if fee is None:
                     return self._send_json(
                         {"ok": False, "error": "Fee must be a number."}, 400)
+                if fee < 0:
+                    return self._send_json(
+                        {"ok": False, "error": "Fee cannot be negative."}, 400)
                 if not doc_id or not name or not spec:
                     return self._send_json(
                         {"ok": False, "error": "ID, Name and Specialty are required."}, 400)
@@ -309,9 +337,8 @@ class HospitalRequestHandler(SimpleHTTPRequestHandler):
             # ---- Book Appointment
             if path == "/api/appointments":
                 doc_id = str(data.get("doctor_id", "")).strip().upper()
-                try:
-                    pid = int(data.get("patient_id"))
-                except (TypeError, ValueError):
+                pid = _parse_int(data.get("patient_id"))
+                if pid is None:
                     return self._send_json(
                         {"ok": False, "error": "Patient ID must be a number."}, 400)
                 is_emg = bool(data.get("emergency"))
@@ -333,10 +360,9 @@ class HospitalRequestHandler(SimpleHTTPRequestHandler):
 
             # ---- Beds: assign / free
             if path == "/api/beds/assign":
-                try:
-                    bed_no = int(data.get("bed"))
-                    pid = int(data.get("patient_id"))
-                except (TypeError, ValueError):
+                bed_no = _parse_int(data.get("bed"))
+                pid = _parse_int(data.get("patient_id"))
+                if bed_no is None or pid is None:
                     return self._send_json(
                         {"ok": False, "error": "Bed and Patient ID must be numbers."}, 400)
                 idx = bed_no - 1
@@ -355,9 +381,8 @@ class HospitalRequestHandler(SimpleHTTPRequestHandler):
                     "ok": True, "message": f"Bed {bed_no} assigned to patient {pid}."})
 
             if path == "/api/beds/free":
-                try:
-                    bed_no = int(data.get("bed"))
-                except (TypeError, ValueError):
+                bed_no = _parse_int(data.get("bed"))
+                if bed_no is None:
                     return self._send_json(
                         {"ok": False, "error": "Bed must be a number."}, 400)
                 idx = bed_no - 1
@@ -423,7 +448,7 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
-    server = ThreadingHTTPServer((args.host, args.port), HospitalRequestHandler)
+    server = _ReusableThreadingHTTPServer((args.host, args.port), HospitalRequestHandler)
     url = f"http://{args.host}:{args.port}"
     print(f"Hospital Management System running at {url}")
     print("Press Ctrl+C to stop.")

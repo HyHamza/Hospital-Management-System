@@ -10,6 +10,9 @@ let bookEmergency = false;
 const $ = (sel) => document.querySelector(sel);
 const body = document.getElementById("workspace-body");
 const titleEl = document.getElementById("workspace-title");
+const subEl = document.getElementById("workspace-sub");
+const statusDot = document.getElementById("status-dot");
+const statusText = document.getElementById("status-text");
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -66,6 +69,11 @@ function toast(msg, isErr = false) {
   toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
 }
 
+function setOnlineStatus(online) {
+  if (statusDot) statusDot.classList.toggle("dot-err", !online);
+  if (statusText) statusText.textContent = online ? "All systems operational" : "Server offline";
+}
+
 function refreshStats() {
   if (!state) return;
   /* ?? 0: a missing number must show 0, never blank and never
@@ -85,9 +93,11 @@ async function loadState() {
   const res = await api("/api/state");
   if (res && res.ok) {
     state = res.state;
+    setOnlineStatus(true);
     refreshStats();
   } else {
     state = null;
+    setOnlineStatus(false);
   }
   return state;
 }
@@ -95,22 +105,24 @@ async function loadState() {
 /* ------------------------------------------------------------------ ops */
 
 const OPS = {
-  "add-patient": "Add Patient",
-  "view-sorted": "View Sorted",
-  "find-patient": "Find Patient",
-  "add-note": "Add Note",
-  "doctors": "Doctors",
-  "book-appointment": "Book Appointment",
-  "beds": "Beds",
-  "pharmacy": "Pharmacy Queue",
-  "shifts": "Shifts",
-  "dashboard": "Dashboard",
-  "undo": "Undo",
+  "add-patient": ["Add Patient", "Register a new patient"],
+  "view-sorted": ["View Sorted", "Browse patients sorted by ID or Age"],
+  "find-patient": ["Find Patient", "Search patient record & visit notes"],
+  "add-note": ["Add Note", "Record visit note (increments visits)"],
+  "doctors": ["Doctors", "View doctor queues or add a doctor"],
+  "book-appointment": ["Book Appointment", "Issue Normal or Emergency token"],
+  "beds": ["Beds", "Assign or free hospital beds (1–10)"],
+  "pharmacy": ["Pharmacy Queue", "FIFO medicine counter queue"],
+  "shifts": ["Shifts", "Circular doctor duty rotation"],
+  "dashboard": ["Dashboard", "Live hospital overview"],
+  "undo": ["Undo", "Revert the last recorded action"],
 };
 
 function openOp(op) {
   currentOp = op;
-  titleEl.textContent = OPS[op] || op;
+  const meta = OPS[op] || [op, ""];
+  titleEl.textContent = meta[0];
+  if (subEl) subEl.textContent = meta[1];
   document.querySelectorAll(".tile").forEach((t) =>
     t.classList.toggle("active", t.dataset.op === op));
   ({
@@ -135,6 +147,7 @@ function msgHtml(text, ok = true) {
 function renderAddPatient(msg = "", ok = true) {
   body.innerHTML = `
     ${msgHtml(msg, ok)}
+    ${state ? "" : offlineBanner()}
     <form id="f-add-patient" class="form-grid">
       <div class="field"><label>Patient ID</label>
         <input type="number" name="id" min="1" placeholder="e.g. 101" required></div>
@@ -211,6 +224,7 @@ function patientCard(p) {
 function renderFindPatient(msg = "", ok = true) {
   body.innerHTML = `
     ${msgHtml(msg, ok)}
+    ${state ? "" : offlineBanner()}
     <form id="f-find" class="form-grid">
       <div class="field"><label>Patient ID</label>
         <input type="number" name="id" min="1" placeholder="e.g. 101" required></div>
@@ -230,6 +244,7 @@ function renderFindPatient(msg = "", ok = true) {
 function renderAddNote(msg = "", ok = true) {
   body.innerHTML = `
     ${msgHtml(msg, ok)}
+    ${state ? "" : offlineBanner()}
     <form id="f-note" class="form-grid">
       <div class="field"><label>Patient ID</label>
         <input type="number" name="id" min="1" placeholder="e.g. 101" required></div>
@@ -328,8 +343,16 @@ function renderBook(msg = "", ok = true) {
       </div>
     </form>
     <div id="book-result" style="margin-top:14px"></div>`;
-  document.getElementById("pri-n").onclick = () => { bookEmergency = false; renderBook(); };
-  document.getElementById("pri-e").onclick = () => { bookEmergency = true; renderBook(); };
+  document.getElementById("pri-n").onclick = () => {
+    bookEmergency = false;
+    document.getElementById("pri-n").classList.add("on");
+    document.getElementById("pri-e").classList.remove("on");
+  };
+  document.getElementById("pri-e").onclick = () => {
+    bookEmergency = true;
+    document.getElementById("pri-e").classList.add("on");
+    document.getElementById("pri-n").classList.remove("on");
+  };
   document.getElementById("f-book").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -399,6 +422,7 @@ function renderPharmacy(msg = "", ok = true) {
   const q = state ? state.pharmacy : [];
   body.innerHTML = `
     ${msgHtml(msg, ok)}
+    ${state ? "" : offlineBanner()}
     <form id="f-pharm" class="form-grid">
       <div class="field"><label>Token / Name</label>
         <input type="text" name="token" placeholder="e.g. T-12 or patient name" required></div>
@@ -430,6 +454,7 @@ function renderShifts(msg = "", ok = true) {
   const shifts = state ? state.shifts : [];
   body.innerHTML = `
     ${msgHtml(msg, ok)}
+    ${state ? "" : offlineBanner()}
     <p>On duty now: <b>${state && state.on_duty ? esc(state.on_duty) : "—"}</b></p>
     <ol class="q-list">
       ${shifts.map((s, i) => `<li>${esc(s)} ${i === 0 ? '<span class="tag tag-duty">ON DUTY</span>' : ""}</li>`).join("")}
@@ -446,18 +471,19 @@ function renderShifts(msg = "", ok = true) {
 }
 
 function renderDashboard() {
-  const s = state ? state.stats : { patients: 0, doctors: 0, waiting: 0, free_beds: 0, total_beds: 10 };
+  const s = (state && state.stats) ? state.stats : { patients: 0, doctors: 0, waiting: 0, free_beds: 0, total_beds: 10 };
   const docs = state ? state.doctors : [];
   const beds = state ? state.beds : [];
   body.innerHTML = `
+    ${state ? "" : offlineBanner()}
     <div class="stats" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 14px">
-      <div class="stat-card stat-teal"><div class="stat-text"><span class="stat-label">Patients</span><span class="stat-num">${s.patients}</span></div></div>
-      <div class="stat-card stat-blue"><div class="stat-text"><span class="stat-label">Doctors</span><span class="stat-num">${s.doctors}</span></div></div>
-      <div class="stat-card stat-blue"><div class="stat-text"><span class="stat-label">Waiting</span><span class="stat-num">${s.waiting}</span></div></div>
-      <div class="stat-card stat-teal"><div class="stat-text"><span class="stat-label">Free Beds</span><span class="stat-num">${s.free_beds}/${s.total_beds}</span></div></div>
+      <div class="stat-card stat-teal"><div class="stat-text"><span class="stat-label">Patients</span><span class="stat-num">${s.patients ?? 0}</span></div></div>
+      <div class="stat-card stat-blue"><div class="stat-text"><span class="stat-label">Doctors</span><span class="stat-num">${s.doctors ?? 0}</span></div></div>
+      <div class="stat-card stat-blue"><div class="stat-text"><span class="stat-label">Waiting</span><span class="stat-num">${s.waiting ?? 0}</span></div></div>
+      <div class="stat-card stat-teal"><div class="stat-text"><span class="stat-label">Free Beds</span><span class="stat-num">${s.free_beds ?? 0}/${s.total_beds ?? 10}</span></div></div>
     </div>
     <h3 style="margin:6px 0 8px">Doctor queues</h3>
-    ${docs.map((d) => `<p><b>${esc(d.name)}</b> <span class="muted">(${esc(d.spec)})</span> — waiting <b>${d.waiting}</b></p>`).join("") || `<p class="muted">No doctors.</p>`}
+    ${docs.map((d) => `<p><b>${esc(d.name)}</b> <span class="muted">(${esc(d.spec || "—")})</span> — waiting <b>${d.waiting ?? 0}</b></p>`).join("") || `<p class="muted">No doctors.</p>`}
     <h3 style="margin:14px 0 8px">Beds</h3>
     <div class="beds-grid">
       ${beds.map((b) => `<div class="bed ${b.status === "Free" ? "free" : "occ"}">Bed ${b.bed}<small>${b.status === "Free" ? "Free" : "Patient " + b.patient_id}</small></div>`).join("")}
@@ -478,6 +504,7 @@ function renderUndo(msg = "", ok = true) {
   const last = state ? state.undo_last : null;
   body.innerHTML = `
     ${msgHtml(msg, ok)}
+    ${state ? "" : offlineBanner()}
     <div class="card">
       <h3>Last action</h3>
       <p>${esc(describeUndo(last))}</p>

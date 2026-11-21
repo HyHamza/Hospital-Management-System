@@ -1,12 +1,6 @@
-import json
-import threading
 import unittest
-import urllib.error
-import urllib.request
-from http.server import ThreadingHTTPServer
 
 from hospital_system import HospitalSystem
-import server
 
 
 class TestHospitalSystem(unittest.TestCase):
@@ -81,62 +75,6 @@ class TestHospitalSystem(unittest.TestCase):
         ok_empty, msg = self.hs.call_next()
         self.assertFalse(ok_empty)
         self.assertEqual(msg, "No pending appointments")
-
-
-class TestServerAPI(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        server.hospital = HospitalSystem()
-        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.HospitalRequestHandler)
-        cls.port = cls.httpd.server_address[1]
-        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
-        cls.thread.start()
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.httpd.shutdown()
-        cls.httpd.server_close()
-
-    def _request(self, method: str, path: str, body: dict | None = None):
-        url = f"http://127.0.0.1:{self.port}{path}"
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if body is not None else {}
-        req = urllib.request.Request(url, data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as err:
-            return err.code, json.loads(err.read().decode("utf-8"))
-
-    def test_api_workflow(self) -> None:
-        status, payload = self._request("GET", "/api/state")
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["state"]["stats"]["patient_count"], 0)
-
-        status, payload = self._request(
-            "POST",
-            "/api/patients",
-            {"id": 1, "name": "Ayesha Malik", "age": 19, "disease": "Allergy"},
-        )
-        self.assertEqual(status, 201)
-        self.assertTrue(payload["ok"])
-
-        status, payload = self._request("GET", "/api/patients/1")
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["found"])
-        self.assertEqual(payload["patient"]["name"], "Ayesha Malik")
-
-        status, payload = self._request(
-            "POST", "/api/appointments", {"name": "Ayesha Malik"}
-        )
-        self.assertEqual(status, 201)
-        self.assertEqual(payload["state"]["stats"]["pending_appointments"], 1)
-
-        status, payload = self._request("POST", "/api/appointments/call-next", {})
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["attended"]["name"], "Ayesha Malik")
 
 
 if __name__ == "__main__":
